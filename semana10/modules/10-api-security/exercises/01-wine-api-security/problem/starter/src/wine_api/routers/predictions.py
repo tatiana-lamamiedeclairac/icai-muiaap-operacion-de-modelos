@@ -1,7 +1,10 @@
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Depends
+from wine_api.security import authenticate_client
+from wine_api.security import require_scope
+from wine_api.rate_limit import enforce_rate_limit
 
 from wine_api.dependencies import PredictorDep, RequestIdDep
 from wine_api.schemas import (
@@ -39,18 +42,50 @@ PREDICTION_EXAMPLES = {
 # TODO S10.6a: documenta en `responses=` los 401, 403 y 429 con `ErrorResponse`
 # (y la cabecera `Retry-After` del 429; investiga el campo `headers` de una
 # respuesta en OpenAPI). Comprobación: tests/test_s10_6_openapi.py
+
+
 router = APIRouter(
     prefix="/v1/predictions",
     tags=["predictions"],
+    dependencies=[
+        Depends(require_scope("predict")),
+        Depends(enforce_rate_limit),
+    ],
     responses={
-        400: {"model": ErrorResponse, "description": "El cuerpo no es JSON válido."},
+        400: {
+            "model": ErrorResponse,
+            "description": "El cuerpo no es JSON válido.",
+        },
+        401: {
+            "model": ErrorResponse,
+            "description": "API key ausente o incorrecta.",
+        },
+        403: {
+            "model": ErrorResponse,
+            "description": "El cliente no tiene el scope predict.",
+        },
         422: {
             "model": ErrorResponse,
             "description": "JSON válido que incumple campos, tipos o rangos.",
         },
-        503: {"model": ErrorResponse, "description": "El modelo no está cargado."},
+        429: {
+            "model": ErrorResponse,
+            "description": "El cliente ha superado su límite de peticiones.",
+            "headers": {
+                "Retry-After": {
+                    "description": "Segundos que debe esperar antes de reintentar.",
+                    "schema": {"type": "integer"},
+                }
+            },
+        },
+        503: {
+            "model": ErrorResponse,
+            "description": "El modelo no está cargado.",
+        },
     },
 )
+
+
 
 
 @router.post(

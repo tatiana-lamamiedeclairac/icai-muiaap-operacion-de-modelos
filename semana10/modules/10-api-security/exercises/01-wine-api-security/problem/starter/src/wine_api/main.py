@@ -20,7 +20,7 @@ from wine_api.settings import Settings
 # Después regenera el contrato (S10.6c):
 #   uv run python -m wine_api.export_openapi && git diff contracts/openapi.json
 # Comprobación: tests/test_s10_6_openapi.py
-API_VERSION = "1.1.0"
+API_VERSION = "2.0.0"
 
 API_DESCRIPTION = """
 Servicio de inferencia del proyecto **Wine Quality** de Operación de Modelos.
@@ -29,11 +29,30 @@ Servicio de inferencia del proyecto **Wine Quality** de Operación de Modelos.
 - Todos los errores comparten el sobre `ErrorResponse`; programa contra
   `error.code`, no contra `error.message`.
 - La predicción es determinista y docente: no es una garantía de calidad.
+
+### Autenticación
+- Las predicciones y las operaciones administrativas requieren una API key
+  válida en la cabecera `X-API-Key`.
+- Si la clave falta o es incorrecta, se devuelve `401 Unauthorized`.
+
+### Autorización
+- El scope `predict` permite realizar predicciones.
+- El scope `admin` permite consultar el consumo de los clientes.
+- Si el cliente no tiene el scope requerido, se devuelve `403 Forbidden`.
+- `GET /health` es público y no requiere autenticación.
+
+### Rate limiting
+- Cada cliente tiene un límite de peticiones por minuto.
+- Si supera su límite, recibe `429 Too Many Requests`.
+- La cabecera `Retry-After` indica los segundos que debe esperar
+  antes de volver a intentarlo.
 """
+
 
 OPENAPI_TAGS = [
     {"name": "health", "description": "Disponibilidad del servicio y del modelo."},
     {"name": "predictions", "description": "Inferencia de calidad de vino tinto."},
+    {"name": "admin", "description": "Administración y consulta de consumo de clientes."},
 ]
 
 
@@ -62,7 +81,11 @@ def create_app(
         description=API_DESCRIPTION,
         openapi_tags=OPENAPI_TAGS,
         lifespan=lifespan,
+        docs_url="/docs" if settings.docs_enabled else None,
+        redoc_url="/redoc" if settings.docs_enabled else None,
+        openapi_url="/openapi.json" if settings.docs_enabled else None,
     )
+
     app.state.settings = settings
     app.state.rate_limiter = rate_limiter or FixedWindowRateLimiter()
 
@@ -75,6 +98,19 @@ def create_app(
     # no debe pasar por la autenticación? Pista: el último middleware que se
     # añade es el más externo.
     # Comprobación: uv run pytest -q tests/test_s10_5_cors.py
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type", "X-API-Key"],
+        allow_credentials=False,
+        expose_headers=[
+            "X-Request-Id",
+            "Retry-After",
+            "X-RateLimit-Remaining",
+        ],
+    )
+
     install_error_handlers(app)
     app.include_router(health.router)
     app.include_router(predictions.router)

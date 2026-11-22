@@ -13,6 +13,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated
 
+from wine_api.errors import RateLimitExceededError
+
 from fastapi import Depends, Request, Response  # noqa: F401 - pista para S10.4c
 
 from wine_api.security import ClientDep
@@ -60,7 +62,33 @@ class FixedWindowRateLimiter:
         # Usa `self.clock()`, nunca `time.time()`: así los tests controlan el
         # reloj. Mira `usage()` para ver cómo se lee `_windows`.
         # Comprobación: los tres primeros tests de tests/test_s10_4_rate_limit.py
-        raise NotImplementedError("TODO S10.4b")
+        with self._lock:
+            now = self.clock()
+
+            start, count = self._windows.get(key, (now, 0))
+
+            if now - start >= self.window_seconds:
+                start, count = now, 0
+
+            if count >= limit:
+                retry_after = math.ceil(
+                    self.window_seconds - (now - start)
+                )
+
+                return RateLimitDecision(
+                    allowed=False,
+                    remaining=0,
+                    retry_after=retry_after,
+                )
+
+            count += 1
+            self._windows[key] = (start, count)
+
+            return RateLimitDecision(
+                allowed=True,
+                remaining=limit - count,
+                retry_after=0,
+            )
 
     def usage(self, key: str) -> int:
         """Peticiones contadas para `key` en la ventana actual."""
@@ -81,7 +109,7 @@ def get_rate_limiter(request: Request) -> FixedWindowRateLimiter:
 RateLimiterDep = Annotated[FixedWindowRateLimiter, Depends(get_rate_limiter)]
 
 
-def enforce_rate_limit(client: ClientDep, limiter: RateLimiterDep) -> None:
+def enforce_rate_limit(client: ClientDep, limiter: RateLimiterDep, response: Response) -> None:
     """Cuenta la petición del cliente autenticado o lanza un `429`."""
 
     # TODO S10.4c: cuenta la petición con `limiter.hit(...)` usando el nombre
@@ -93,4 +121,18 @@ def enforce_rate_limit(client: ClientDep, limiter: RateLimiterDep) -> None:
     #   `response: Response`.
     # ¿Por qué esta dependencia va DESPUÉS de autenticar y autorizar?
     # Comprobación: uv run pytest -q tests/test_s10_4_rate_limit.py
-    raise NotImplementedError("TODO S10.4c")
+    decision = limiter.hit(
+        key=client.name,
+        limit=client.rate_limit_per_minute,
+    )
+
+    if not decision.allowed:
+        raise RateLimitExceededError(decision.retry_after)
+
+    response.headers["X-RateLimit-Limit"] = str(
+        client.rate_limit_per_minute
+    )
+    response.headers["X-RateLimit-Remaining"] = str(
+        decision.remaining
+    )
+
